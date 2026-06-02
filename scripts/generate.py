@@ -55,7 +55,7 @@ def load_starting_structure(data_dir, name, seqres, mdcath=False, temp=320):
     mask = torch.ones(len(seqres))
 
     torsions, torsion_mask = atom37_to_torsions(atom37, seqres[None])
-    return {
+    item = {
         "torsions": torsions,
         "torsion_mask": torsion_mask[0],
         "trans": frames._trans,
@@ -63,6 +63,20 @@ def load_starting_structure(data_dir, name, seqres, mdcath=False, temp=320):
         "seqres": seqres,
         "mask": mask,
     }
+    # Phase-1 multi-chain API: optional <name>_chain_id.npy file with
+    # shape (n_residues,) of int chain indices. When present, the
+    # model's positional embedding will reset per-chain. Backward-
+    # compatible: absent file -> single-chain behavior.
+    chain_id_path = f"{data_dir}/{name}_chain_id.npy"
+    if os.path.exists(chain_id_path):
+        cids = np.load(chain_id_path).astype(np.int64)
+        assert cids.shape[0] == len(seqres), \
+            f"chain_id length {cids.shape[0]} != seqres length {len(seqres)}"
+        item["chain_id"] = torch.from_numpy(cids)
+        print(f"[generate] loaded chain_id from {chain_id_path}: "
+              f"{int(cids.max()) + 1} chains, lengths "
+              f"{[int((cids == c).sum()) for c in range(int(cids.max()) + 1)]}")
+    return item
 
 
 def rollout_mars(model, batch, num_steps=50):

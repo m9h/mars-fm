@@ -202,6 +202,38 @@ class MarSModel(nn.Module):
 
         return x
 
+    def _chain_aware_pos_embed(self, chain_id):
+        """Per-chain-reset positional embedding.
+
+        chain_id: (B, L) int tensor. Each contiguous run of the same
+        chain_id value is treated as one chain whose positions count
+        from 0. Residues in different chains therefore get different
+        positional embeddings even if they're adjacent in the sequence
+        dimension. Reuses the existing self.pos_embed sinusoidal table.
+
+        Phase-1 multi-chain inference API: lets the trained model
+        treat chain breaks as discontinuities without retraining. The
+        trained weights still encode bonded-locality assumptions from
+        single-chain MD-Cath; this just stops telling the model that
+        residue (chain_a_end + 1) is at sequence position L_a + 1.
+
+        Returns: (B, L, embed_dim).
+        """
+        B, L = chain_id.shape
+        device = chain_id.device
+        chain_start = torch.cat([
+            torch.ones(B, 1, dtype=torch.bool, device=device),
+            chain_id[:, 1:] != chain_id[:, :-1],
+        ], dim=1)
+        arange = torch.arange(L, device=device).unsqueeze(0).expand(B, L)
+        chain_start_pos = torch.where(chain_start, arange,
+                                       torch.full_like(arange, -1))
+        last_start = torch.cummax(chain_start_pos, dim=1).values
+        within_chain = (arange - last_start).clamp(
+            max=self.pos_embed.shape[1] - 1
+        )
+        return self.pos_embed[0][within_chain]
+
     def forward(
         self,
         x,
@@ -211,10 +243,14 @@ class MarSModel(nn.Module):
         x_cond=None,
         x_cond_mask=None,
         aatype=None,
+        chain_id=None,
     ):
         x = self.latent_to_emb(x)
         if self.args.abs_pos_emb:
-            x = x + self.pos_embed
+            if chain_id is not None:
+                x = x + self._chain_aware_pos_embed(chain_id)
+            else:
+                x = x + self.pos_embed
 
         if x_cond is not None:
             x = (

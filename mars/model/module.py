@@ -113,13 +113,20 @@ class BaseModule(pl.LightningModule):
     def _build_model_kwargs(self, batch, rigids, latents):
         B, T, L = rigids.shape
         x_cond, x_cond_mask = self._build_conditioning(latents)
-        return {
+        kwargs = {
             "start_frames": rigids[:, 0],
             "mask": batch["mask"].unsqueeze(1).expand(-1, T, -1),
             "aatype": batch["seqres"],
             "x_cond": x_cond,
             "x_cond_mask": x_cond_mask,
         }
+        # Phase-1 multi-chain inference API: pass chain_id through if
+        # the dataloader/loader provided one. Backward-compatible: if
+        # absent, model forward defaults chain_id=None and uses the
+        # original single-chain positional embedding.
+        if "chain_id" in batch:
+            kwargs["chain_id"] = batch["chain_id"]
+        return kwargs
 
     def _decode_samples(self, samples, rigids, seqres):
         """Decode ODE output (offsets + torsions) into atom14 coordinates."""
