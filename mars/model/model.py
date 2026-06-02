@@ -202,20 +202,27 @@ class MarSModel(nn.Module):
 
         return x
 
-    def _chain_aware_pos_embed(self, chain_id):
+    def _chain_aware_pos_embed(self, chain_id, chain_gap: int = 0):
         """Per-chain-reset positional embedding.
 
         chain_id: (B, L) int tensor. Each contiguous run of the same
-        chain_id value is treated as one chain whose positions count
-        from 0. Residues in different chains therefore get different
-        positional embeddings even if they're adjacent in the sequence
-        dimension. Reuses the existing self.pos_embed sinusoidal table.
+        chain_id value is treated as one chain. The effective position
+        used to index the existing sinusoidal pos_embed table is
+        `within_chain_idx + chain_id * chain_gap`:
 
-        Phase-1 multi-chain inference API: lets the trained model
-        treat chain breaks as discontinuities without retraining. The
-        trained weights still encode bonded-locality assumptions from
-        single-chain MD-Cath; this just stops telling the model that
-        residue (chain_a_end + 1) is at sequence position L_a + 1.
+          chain_gap = 0  (Phase 1):  Each chain just resets to position
+            0. Chain 1 residues use pos_embed[0:L_1] instead of
+            pos_embed[L_0:L_0+L_1]. Tiny empirical effect because the
+            trained model already saw those positions often.
+
+          chain_gap > 0 (Phase 1.5):  Each later chain starts at an
+            elevated position. Forces the trained model to interpret
+            chain breaks as large sequence-position jumps. The model
+            learned during training that residues at distant positions
+            are less likely to be bonded/contacting; the offset
+            recruits this learned bias to chain-break-aware behaviour.
+            Useful values: 50-200 depending on chain lengths and
+            pos_embed table size (must fit within self.pos_embed.shape[1]).
 
         Returns: (B, L, embed_dim).
         """
@@ -229,10 +236,11 @@ class MarSModel(nn.Module):
         chain_start_pos = torch.where(chain_start, arange,
                                        torch.full_like(arange, -1))
         last_start = torch.cummax(chain_start_pos, dim=1).values
-        within_chain = (arange - last_start).clamp(
+        within_chain = arange - last_start
+        effective_pos = (within_chain + chain_id * chain_gap).clamp(
             max=self.pos_embed.shape[1] - 1
         )
-        return self.pos_embed[0][within_chain]
+        return self.pos_embed[0][effective_pos]
 
     def forward(
         self,
@@ -244,11 +252,12 @@ class MarSModel(nn.Module):
         x_cond_mask=None,
         aatype=None,
         chain_id=None,
+        chain_gap: int = 0,
     ):
         x = self.latent_to_emb(x)
         if self.args.abs_pos_emb:
             if chain_id is not None:
-                x = x + self._chain_aware_pos_embed(chain_id)
+                x = x + self._chain_aware_pos_embed(chain_id, chain_gap)
             else:
                 x = x + self.pos_embed
 

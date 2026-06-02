@@ -124,8 +124,16 @@ class BaseModule(pl.LightningModule):
         # the dataloader/loader provided one. Backward-compatible: if
         # absent, model forward defaults chain_id=None and uses the
         # original single-chain positional embedding.
+        # Phase-1.5: optional chain_gap (env var MARSFM_CHAIN_GAP)
+        # offsets the within-chain position by chain_id * chain_gap,
+        # forcing the trained model to interpret chain breaks as
+        # large sequence-position jumps.
         if "chain_id" in batch:
             kwargs["chain_id"] = batch["chain_id"]
+            import os
+            gap = int(os.environ.get("MARSFM_CHAIN_GAP", "0"))
+            if gap > 0:
+                kwargs["chain_gap"] = gap
         return kwargs
 
     def _decode_samples(self, samples, rigids, seqres):
